@@ -177,6 +177,7 @@ const SITE = qs.get('site') || 'lpx/demo/bh';
 const TOPIC = SITE + '/revolog/sensor/+/uplink/range';
 const PREFIX = SITE + '/revolog/sensor/';
 const ROWS_MAX = 500000;   // values kept, all sensors: hours of a radio test
+const HZ_WINDOW_MS = 10000;  // the live Hz counts the values of the last 10 s, so it falls to 0 when they stop
 const TABLE_MS = 5 * 60 * 1000;  // the table covers this much: a fixed sample of each series
 // One hue per tag, in this fixed order (blue, orange, aqua, yellow, magenta, green, violet, red): checked for
 // colour blindness on the white chart; the three lightest sit under 3:1 there, so the legend and the table name
@@ -411,14 +412,18 @@ function seriesOf(sensor, from) {
 }
 // Min and max of a long array: a spread into Math.min overflows the stack past ~100k values.
 const minMax = a => a.reduce((r, v) => [Math.min(r[0], v), Math.max(r[1], v)], [Infinity, -Infinity]);
-function statsOf(s) {
+// With nowMs (the live table): Hz = values in the last hzWindowMs / that window. Without it (the exported page,
+// a closed collection): the mean rate between the first and the last value.
+function statsOf(s, nowMs, hzWindowMs) {
   const v = s.cm.map(c => c / 100).sort((a, b) => a - b);
   const n = v.length, mean = v.reduce((a, b) => a + b, 0) / n;
   const sd = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / n);
   const med = n % 2 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
   const [first, last] = minMax(s.ts);
   const span = (last - first) / 1000;
-  return { n, hz: span > 0 ? (n - 1) / span : 0, med, mean, sd, min: v[0], max: v[n - 1] };
+  const hz = nowMs ? s.ts.filter(t => t > nowMs - hzWindowMs && t <= nowMs).length / (hzWindowMs / 1000)
+    : (span > 0 ? (n - 1) / span : 0);
+  return { n, hz, med, mean, sd, min: v[0], max: v[n - 1] };
 }
 // The reference at each instant, in m: the series of the reference tag, linearly between its two values around the
 // instant when they are at most REF_GAP_MS apart, or, with no reference tag, the last mark of the real distance.
@@ -507,13 +512,13 @@ function sourceOf(s) {
   if (dm === 100) return 'DM';
   return `DM ${dm}% · LoRa ${100 - dm}%`;
 }
-function statsTable(series, ref, refName) {
+function statsTable(series, ref, refName, nowMs, hzWindowMs) {
   if (!series.length) return '<tr><td class="empty">No value yet.</td></tr>';
   const keys = [...new Set(series.map(s => groupKey(s.name)))].sort();
-  const head = '<tr><th>Series</th><th>Source</th><th>Values</th><th>Hz</th><th>Median m</th><th>Mean m</th><th>Std m</th><th>Min m</th><th>Max m</th>'
+  const head = '<tr><th>Series</th><th>Source</th><th>Values</th><th>' + (nowMs ? `Hz (last ${hzWindowMs / 1000} s)` : 'Hz (mean)') + '</th><th>Median m</th><th>Mean m</th><th>Std m</th><th>Min m</th><th>Max m</th>'
     + '<th>With ref</th><th>Error m</th><th>Error std m</th><th>RMSE m</th></tr>';
   return head + series.map(s => {
-    const st = statsOf(s);
+    const st = statsOf(s, nowMs, hzWindowMs);
     const er = s.name === refName ? null : errOf(s, ref);
     const errCells = s.name === refName ? '<td>reference</td><td></td><td></td><td></td>'
       : er ? `<td>${er.n}</td><td>${er.mean >= 0 ? '+' : ''}${er.mean.toFixed(2)}</td><td>${er.sd.toFixed(3)}</td><td>${er.rmse.toFixed(3)}</td>`
@@ -529,6 +534,8 @@ function scheduleRender() {
   renderPending = true;
   setTimeout(() => { renderPending = false; render(); }, 1000);
 }
+// Also with no message coming: the Hz of the last window must fall when the values stop.
+setInterval(() => { if (!state.paused) scheduleRender(); }, 2000);
 function render() {
   const list = Object.values(state.sensors).sort((a, b) => a.addr.localeCompare(b.addr));
   $('noSensors').hidden = list.length > 0;
@@ -555,7 +562,7 @@ function render() {
 
   // The last 5 minutes, but never across a mark: two real distances in one row would mean nothing.
   const lastMark = state.marks.length ? state.marks[state.marks.length - 1].ts : 0;
-  $('stats').innerHTML = statsTable(seriesOf(state.sensor, Math.max(Date.now() - TABLE_MS, lastMark)), ref, rn);
+  $('stats').innerHTML = statsTable(seriesOf(state.sensor, Math.max(Date.now() - TABLE_MS, lastMark)), ref, rn, Date.now(), HZ_WINDOW_MS);
   const [first, last] = minMax(state.rows.filter(r => r.sensor === state.sensor && r.cm !== null).map(r => r.ts));
   $('span').textContent = Number.isFinite(first) ? `${fmtT(first)} – ${fmtT(last)}` : '';
 
