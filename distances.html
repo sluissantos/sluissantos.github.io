@@ -394,16 +394,18 @@ function originOf(r) {
 }
 function seriesOf(sensor, from) {
   const map = new Map();
-  const add = (name, ts, cm, info) => {
+  // meas and dm count the measurements behind the values, for the Source column: how many came from DM.
+  const add = (name, ts, cm, info, r) => {
     let s = map.get(name);
-    if (!s) map.set(name, s = { name, ts: [], cm: [], info: [] });
+    if (!s) map.set(name, s = { name, ts: [], cm: [], info: [], meas: 0, dm: 0 });
     s.ts.push(ts); s.cm.push(cm); s.info.push(info);
+    s.meas += Math.max(r.n, 1); s.dm += r.ndm;
   };
   for (const r of state.rows) {
     if (r.sensor !== sensor || r.cm === null || r.ts < from) continue;
     const info = originOf(r);
-    add(r.series, r.ts, r.cm, info);
-    if (r.rawSeries) add(r.rawSeries, r.ts, r.raw, info);
+    add(r.series, r.ts, r.cm, info, r);
+    if (r.rawSeries) add(r.rawSeries, r.ts, r.raw, info, r);
   }
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -496,10 +498,19 @@ const LAYOUT = {
 
 // ---- rendering ----
 const fmtT = t => new Date(t).toLocaleTimeString([], { hour12: false });
+// Who measured a series: UWB, or in 2G4 the share of DM and LoRa ranging among the measurements behind it.
+function sourceOf(s) {
+  if (s.name.includes(' UWB')) return 'UWB';
+  if (!s.meas) return '';
+  const dm = Math.round(100 * s.dm / s.meas);
+  if (dm === 0) return 'LoRa';
+  if (dm === 100) return 'DM';
+  return `DM ${dm}% · LoRa ${100 - dm}%`;
+}
 function statsTable(series, ref, refName) {
   if (!series.length) return '<tr><td class="empty">No value yet.</td></tr>';
   const keys = [...new Set(series.map(s => groupKey(s.name)))].sort();
-  const head = '<tr><th>Series</th><th>Values</th><th>Hz</th><th>Median m</th><th>Mean m</th><th>Std m</th><th>Min m</th><th>Max m</th>'
+  const head = '<tr><th>Series</th><th>Source</th><th>Values</th><th>Hz</th><th>Median m</th><th>Mean m</th><th>Std m</th><th>Min m</th><th>Max m</th>'
     + '<th>With ref</th><th>Error m</th><th>Error std m</th><th>RMSE m</th></tr>';
   return head + series.map(s => {
     const st = statsOf(s);
@@ -507,7 +518,7 @@ function statsTable(series, ref, refName) {
     const errCells = s.name === refName ? '<td>reference</td><td></td><td></td><td></td>'
       : er ? `<td>${er.n}</td><td>${er.mean >= 0 ? '+' : ''}${er.mean.toFixed(2)}</td><td>${er.sd.toFixed(3)}</td><td>${er.rmse.toFixed(3)}</td>`
       : '<td>0</td><td></td><td></td><td></td>';
-    return `<tr><td><span class="dot" style="background:${colorOf(keys, s.name)}"></span>${s.name}</td><td>${st.n}</td>`
+    return `<tr><td><span class="dot" style="background:${colorOf(keys, s.name)}"></span>${s.name}</td><td>${sourceOf(s)}</td><td>${st.n}</td>`
       + `<td>${st.hz.toFixed(1)}</td><td>${st.med.toFixed(2)}</td><td>${st.mean.toFixed(2)}</td><td>${st.sd.toFixed(3)}</td>`
       + `<td>${st.min.toFixed(2)}</td><td>${st.max.toFixed(2)}</td>${errCells}</tr>`;
   }).join('');
@@ -568,17 +579,17 @@ function download(name, text, type) {
 $('exportCsv').onclick = () => {
   const rn = refName();
   const ref = makeRef(seriesOf(state.sensor, 0), rn, state.marks);
-  const lines = ['time,t_ms,sensor,boot,seq,group,tag,series,dist_cm,raw_cm,n,n_dm,age_ms,lost,real_m,ref_m,err_m'];
+  const lines = ['time,t_ms,sensor,boot,seq,group,tag,series,source,dist_cm,raw_cm,n,n_dm,age_ms,lost,real_m,ref_m,err_m'];
   const events = [
     ...state.rows.filter(r => r.sensor === state.sensor).map(r => ({ ts: r.ts, r })),
     ...state.marks.map(m => ({ ts: m.ts, m })),
   ].sort((a, b) => a.ts - b.ts);
   for (const e of events) {
     const t = new Date(e.ts).toISOString();
-    if (e.m) { lines.push(`${t},${e.ts},${state.sensor},,,REF,,,,,,,,,${e.m.m},,`); continue; }
+    if (e.m) { lines.push(`${t},${e.ts},${state.sensor},,,REF,,,,,,,,,,${e.m.m},,`); continue; }
     const r = e.r;
     const rv = (r.cm !== null && r.series !== rn) ? ref(r.ts) : undefined;
-    lines.push([t, r.ts, r.sensor, r.boot, r.seq, r.group, r.tag, r.series, r.cm ?? '', r.raw ?? '', r.n, r.ndm, r.age, r.lost, '',
+    lines.push([t, r.ts, r.sensor, r.boot, r.seq, r.group, r.tag, r.series, r.cm === null ? '' : originOf(r), r.cm ?? '', r.raw ?? '', r.n, r.ndm, r.age, r.lost, '',
       rv === undefined ? '' : rv.toFixed(3), rv === undefined ? '' : (r.cm / 100 - rv).toFixed(3)].join(','));
   }
   download(`distances-${state.sensor || 'none'}-${stamp()}.csv`, lines.join('\r\n') + '\r\n', 'text/csv');
@@ -603,6 +614,7 @@ ${makeRef.toString()}
 ${errOf.toString()}
 ${traces.toString()}
 ${statsOf.toString()}
+${sourceOf.toString()}
 ${statsTable.toString()}
 Plotly.newPlot('chart', traces(D.series, D.marks, D.refName), ${JSON.stringify(LAYOUT)}, { responsive: true, displaylogo: false });
 document.getElementById('stats').innerHTML = statsTable(D.series, makeRef(D.series, D.refName, D.marks), D.refName);
