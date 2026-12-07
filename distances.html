@@ -91,6 +91,19 @@
   .pgrid input.bad { border-color:var(--bad-fg); }
   .pgrid select { height:32px; width:100%; padding:0 4px; font:400 12px var(--sans); color:var(--fg); background:var(--bg); border:1px solid var(--line3); border-radius:6px; }
   .note.ok { color:var(--ok-fg); } .note.bad { color:var(--bad-fg); }
+  .runs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+  .run { min-height:52px; padding:4px 6px; border:1px solid var(--line2); border-radius:6px; background:transparent; color:var(--fg); text-align:left; font-size:11px; line-height:1.3; }
+  .run b { font:500 13px var(--mono); }
+  .run small { color:var(--muted); }
+  .run:hover { background:#20272d; }
+  .run.on { border-color:var(--accent); background:var(--accent-bg); }
+  .run.done b::after { content:' \2713'; color:var(--ok-fg); }
+  .ugrid { display:grid; grid-template-columns:96px minmax(0,1fr); gap:6px 8px; align-items:center; font-size:12px; }
+  .ugrid input, .ugrid select { height:32px; width:100%; padding:0 8px; font:400 13px var(--mono); color:var(--fg); background:var(--bg); border:1px solid var(--line3); border-radius:6px; }
+  .ugrid input[type=checkbox] { width:20px; height:20px; justify-self:start; }
+  .ugrid input.bad { border-color:var(--bad-fg); }
+  .tagst { font:400 12px var(--mono); display:flex; flex-direction:column; gap:2px; }
+  .tagst .ok { color:var(--ok-fg); } .tagst .bad { color:var(--bad-fg); }
 </style>
 </head>
 <body>
@@ -136,6 +149,34 @@
       </div>
       <div class="marks" id="marks"></div>
     </section>
+    <section aria-labelledby="h-uwb">
+      <div class="headrow"><h2 id="h-uwb">UWB field test</h2><small id="uwbFor"></small></div>
+      <p class="note" id="uwbSensorState"></p>
+      <div class="runs" id="uwbRuns"></div>
+      <div class="ugrid">
+        <label for="uwbProfile">Preamble</label>
+        <select id="uwbProfile"></select>
+        <label for="uwbTx">TX power</label>
+        <input id="uwbTx" maxlength="10" placeholder="0x0E080222" autocomplete="off" spellcheck="false">
+        <label for="uwbSmart">Smart power</label>
+        <input id="uwbSmart" type="checkbox">
+        <label for="uwbPg">Pulse delay</label>
+        <input id="uwbPg" maxlength="4" placeholder="0xC0" autocomplete="off" spellcheck="false">
+        <label for="uwbMin">Valid (min)</label>
+        <input id="uwbMin" type="number" min="1" max="240" step="1" inputmode="numeric">
+        <label for="uwbTags">Tags</label>
+        <input id="uwbTags" placeholder="CAE2, C096" autocomplete="off" spellcheck="false">
+      </div>
+      <p class="note" id="uwbGain"></p>
+      <div class="row">
+        <button class="ghost" id="uwbSeen" type="button" title="The tags this anchor measured in the last 2 min">Tags seen here</button>
+        <button class="ghost" id="uwbApply" type="button">Apply</button>
+        <button class="ghost" id="uwbDefault" type="button" title="Tags and anchor back to the firmware's radio">Back to default</button>
+        <button class="ghost" id="uwbForce" type="button" hidden title="Some tag did not confirm: switch the anchor all the same">Anchor anyway</button>
+      </div>
+      <div class="tagst" id="uwbProgress" role="status"></div>
+      <p class="note">The tags first, by LoRa (command 0xEE through the messaging manager), then the anchor once every tag confirmed: on different preambles they do not hear each other. Every device goes back to its own radio when the validity runs out, also after a reboot. Each value of the CSV carries the anchor's radio and, during a test, the received level.</p>
+    </section>
     <section aria-labelledby="h-policy">
       <div class="headrow"><h2 id="h-policy">Policy</h2><small id="policyFor"></small></div>
       <p class="note" id="policyState"></p>
@@ -165,7 +206,9 @@
 // Distances of one sensor, from its uplink/range (ulr.v1.Range of ulr_comm, protobuf), to evaluate the
 // radios: the chart, the statistics of each series, and the exports to analyse them later. The Policy block
 // sets the send policy of that sensor (ulr.v1.SensorConfig, retained on its downlink/config) and shows the one
-// in force (ulr.v1.SensorConfigState, retained on its uplink/config).
+// in force (ulr.v1.SensorConfigState, retained on its uplink/config). The UWB field test block switches the UWB
+// radio of the tags (command 0xEE through the messaging manager) and then of the sensor (ulr.v1.UwbRadioSet on its
+// downlink/uwb; ulr.v1.UwbRadioState, retained, on its uplink/uwb).
 // distances.html?sensor=A48C picks the sensor; url, user, pass and site as on rtls.html.
 const $ = id => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -201,6 +244,19 @@ if (state.ref.group !== '2G4') state.ref.group = 'UWB';  // also a reference sav
 if (qs.has('ref')) { const [tag, group] = qs.get('ref').toUpperCase().split(':'); state.ref = { tag, group: group === '2G4' ? '2G4' : 'UWB' }; }
 const refName = () => /^[0-9A-F]{4}$/.test(state.ref.tag) ? state.ref.tag + ' ' + state.ref.group : '';
 
+// ---- protobuf: ulr.v1.UwbRadio, inside a Range or a UwbRadioState ----
+const zigzag = v => (v % 2 ? -(v + 1) / 2 : v / 2);
+function readRadio(varint, fields, end) {
+  const r = { profile: 0, tx: 0, pg: 0, smart: false, min: 0 };
+  fields(end, (f, wt, e) => {
+    if (wt !== 0) return false;
+    const v = varint(e);
+    if (f === 1) r.profile = v; else if (f === 2) r.tx = v; else if (f === 3) r.pg = v; else if (f === 4) r.smart = v !== 0; else if (f === 5) r.min = v;
+    return true;
+  });
+  return r;
+}
+
 // ---- protobuf: ulr.v1.Range, by hand (varints, length-delimited, packed repeated) ----
 function decodeRange(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -232,7 +288,7 @@ function decodeRange(bytes) {
     if (i !== end) throw new Error('bad length');
   };
   const sub = () => { const l = varint(b.length); return i + l; };
-  const msg = { header: { seq: 0, t_ms: 0, boot: 0 }, rf2g4: [], uwb: [] };
+  const msg = { header: { seq: 0, t_ms: 0, boot: 0 }, rf2g4: [], uwb: [], uwb_radio: null };
   fields(b.length, (f, wt) => {
     if (f === 1 && wt === 2) {
       fields(sub(), (hf, hwt, e) => {
@@ -243,15 +299,17 @@ function decodeRange(bytes) {
       });
       return true;
     }
+    if (f === 4 && wt === 2) { msg.uwb_radio = readRadio(varint, fields, sub()); return true; }
     if ((f === 2 || f === 3) && wt === 2) {
-      const t = { tag: 0, cm: [], age_ms: [], n: [], n_dm: [], raw_cm: [], lost: false };
+      const t = { tag: 0, cm: [], age_ms: [], n: [], n_dm: [], raw_cm: [], lost: false, rx: [], fp: [] };
       fields(sub(), (tf, twt, e) => {
         if (tf === 1 && twt === 0) { t.tag = varint(e); return true; }
         if (tf === 7 && twt === 0) { t.lost = varint(e) !== 0; return true; }
-        const arr = { 2: t.cm, 3: t.age_ms, 4: t.n, 5: t.n_dm, 6: t.raw_cm }[tf];
+        const arr = { 2: t.cm, 3: t.age_ms, 4: t.n, 5: t.n_dm, 6: t.raw_cm, 8: t.rx, 9: t.fp }[tf];
         if (arr && (twt === 2 || twt === 0)) { repeated(arr, twt, e); return true; }
         return false;
       });
+      t.rx = t.rx.map(zigzag); t.fp = t.fp.map(zigzag);   // sint32, dBm x10
       (f === 2 ? msg.rf2g4 : msg.uwb).push(t);
       return true;
     }
@@ -367,11 +425,12 @@ function take(sensor, msg, arrival) {
   if (s.boot === msg.header.boot && msg.header.seq > s.seq + 1) s.gaps += msg.header.seq - s.seq - 1;
   s.boot = msg.header.boot; s.seq = msg.header.seq; s.msgs++; s.last = arrival;
   const base = msg.header.t_ms || arrival;
+  const radio = msg.uwb_radio ? radioLabel(msg.uwb_radio) : '';   // '' = the anchor's own radio
   for (const [group, tracks] of [['2G4', msg.rf2g4], ['UWB', msg.uwb]]) {
     for (const t of tracks) {
       const tag = hex4(t.tag);
       if (!t.cm.length && t.lost) {
-        state.rows.push({ ts: base, sensor, boot: s.boot, seq: s.seq, group, tag, series: '', cm: null, raw: null, n: 0, ndm: 0, age: 0, lost: 1 });
+        state.rows.push({ ts: base, sensor, boot: s.boot, seq: s.seq, group, tag, series: '', cm: null, raw: null, n: 0, ndm: 0, age: 0, lost: 1, rx: null, fp: null, radio });
         continue;
       }
       t.cm.forEach((cm, k) => {
@@ -381,6 +440,7 @@ function take(sensor, msg, arrival) {
           ts: base - age, sensor, boot: s.boot, seq: s.seq, group, tag, series: tag + ' ' + group,
           rawSeries: raw === null ? '' : tag + ' ' + origin(group, n, ndm) + ' raw',
           cm, raw, n, ndm, age, lost: (t.lost && k === t.cm.length - 1) ? 1 : 0,
+          rx: t.rx?.length ? (t.rx[k] ?? null) / 10 : null, fp: t.fp?.length ? (t.fp[k] ?? null) / 10 : null, radio,
         });
         s.values++;
       });
@@ -402,14 +462,16 @@ function seriesOf(sensor, from) {
   // meas and dm count the measurements behind the values, for the Source column: how many came from DM.
   const add = (name, ts, cm, info, r) => {
     let s = map.get(name);
-    if (!s) map.set(name, s = { name, ts: [], cm: [], info: [], meas: 0, dm: 0 });
+    if (!s) map.set(name, s = { name, ts: [], cm: [], info: [], meas: 0, dm: 0, rxSum: 0, rxN: 0 });
     s.ts.push(ts); s.cm.push(cm); s.info.push(info);
     s.meas += Math.max(r.n, 1); s.dm += r.ndm;
   };
   for (const r of state.rows) {
     if (r.sensor !== sensor || r.cm === null || r.ts < from) continue;
-    const info = originOf(r);
+    const info = originOf(r) + (r.rx !== null && r.rx !== undefined ? `<br>RX ${r.rx.toFixed(1)} dBm, first path ${r.fp.toFixed(1)} dBm` : '')
+      + (r.radio ? '<br>' + r.radio : '');
     add(r.series, r.ts, r.cm, info, r);
+    if (r.rx !== null && r.rx !== undefined) { const s = map.get(r.series); s.rxSum += r.rx; s.rxN++; }
     if (r.rawSeries) add(r.rawSeries, r.ts, r.raw, info, r);
   }
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -520,7 +582,7 @@ function statsTable(series, ref, refName, nowMs, hzWindowMs) {
   if (!series.length) return '<tr><td class="empty">No value yet.</td></tr>';
   const keys = [...new Set(series.map(s => groupKey(s.name)))].sort();
   const head = '<tr><th>Series</th><th>Source</th><th>Values</th><th>' + (nowMs ? `Hz (last ${hzWindowMs / 1000} s)` : 'Hz (mean)') + '</th><th>Median m</th><th>Mean m</th><th>Std m</th><th>Min m</th><th>Max m</th>'
-    + '<th>With ref</th><th>Error m</th><th>Error std m</th><th>RMSE m</th></tr>';
+    + '<th>RX dBm</th><th>With ref</th><th>Error m</th><th>Error std m</th><th>RMSE m</th></tr>';
   return head + series.map(s => {
     const st = statsOf(s, nowMs, hzWindowMs);
     const er = s.name === refName ? null : errOf(s, ref);
@@ -529,7 +591,7 @@ function statsTable(series, ref, refName, nowMs, hzWindowMs) {
       : '<td>0</td><td></td><td></td><td></td>';
     return `<tr><td><span class="dot" style="background:${colorOf(keys, s.name)}"></span>${s.name}</td><td>${sourceOf(s)}</td><td>${st.n}</td>`
       + `<td>${st.hz.toFixed(1)}</td><td>${st.med.toFixed(2)}</td><td>${st.mean.toFixed(2)}</td><td>${st.sd.toFixed(3)}</td>`
-      + `<td>${st.min.toFixed(2)}</td><td>${st.max.toFixed(2)}</td>${errCells}</tr>`;
+      + `<td>${st.min.toFixed(2)}</td><td>${st.max.toFixed(2)}</td><td>${s.rxN ? (s.rxSum / s.rxN).toFixed(1) : ''}</td>${errCells}</tr>`;
   }).join('');
 }
 let renderPending = false;
@@ -555,6 +617,7 @@ function render() {
   $('pause').classList.toggle('on', state.paused);
   $('marks').innerHTML = state.marks.map(m => `<span>${fmtT(m.ts)}  ${m.m.toFixed(2)} m</span>`).join('');
   renderPolicy();
+  renderUwb();
 
   // The reference comes from the whole collection, so the values at the edge of the table still have one.
   const all = seriesOf(state.sensor, 0);
@@ -591,18 +654,23 @@ function download(name, text, type) {
 $('exportCsv').onclick = () => {
   const rn = refName();
   const ref = makeRef(seriesOf(state.sensor, 0), rn, state.marks);
-  const lines = ['time,t_ms,sensor,boot,seq,group,tag,series,source,dist_cm,raw_cm,n,n_dm,age_ms,lost,real_m,ref_m,err_m'];
+  // REF rows: a mark of the real distance (real_m). RUN rows: a UWB test applied from this page (series: the run,
+  // uwb_radio: what it asked). uwb_radio on a value: the anchor's radio when it measured, empty = its own.
+  const lines = ['time,t_ms,sensor,boot,seq,group,tag,series,source,dist_cm,raw_cm,n,n_dm,age_ms,lost,real_m,ref_m,err_m,rx_dbm,fp_dbm,uwb_radio'];
   const events = [
     ...state.rows.filter(r => r.sensor === state.sensor).map(r => ({ ts: r.ts, r })),
     ...state.marks.map(m => ({ ts: m.ts, m })),
+    ...uwb.log.filter(x => x.sensor === state.sensor).map(x => ({ ts: x.ts, run: x })),
   ].sort((a, b) => a.ts - b.ts);
+  const lv = v => (v === null || v === undefined) ? '' : v.toFixed(1);
   for (const e of events) {
     const t = new Date(e.ts).toISOString();
-    if (e.m) { lines.push(`${t},${e.ts},${state.sensor},,,REF,,,,,,,,,,${e.m.m},,`); continue; }
+    if (e.m) { lines.push([t, e.ts, state.sensor, '', '', 'REF', '', '', '', '', '', '', '', '', '', e.m.m, '', '', '', '', ''].join(',')); continue; }
+    if (e.run) { lines.push([t, e.ts, state.sensor, '', '', 'RUN', '', e.run.label, e.run.what, '', '', '', '', '', '', '', '', '', '', '', e.run.radio].join(',')); continue; }
     const r = e.r;
     const rv = (r.cm !== null && r.series !== rn) ? ref(r.ts) : undefined;
     lines.push([t, r.ts, r.sensor, r.boot, r.seq, r.group, r.tag, r.series, r.cm === null ? '' : originOf(r), r.cm ?? '', r.raw ?? '', r.n, r.ndm, r.age, r.lost, '',
-      rv === undefined ? '' : rv.toFixed(3), rv === undefined ? '' : (r.cm / 100 - rv).toFixed(3)].join(','));
+      rv === undefined ? '' : rv.toFixed(3), rv === undefined ? '' : (r.cm / 100 - rv).toFixed(3), lv(r.rx), lv(r.fp), r.radio || ''].join(','));
   }
   download(`distances-${state.sensor || 'none'}-${stamp()}.csv`, lines.join('\r\n') + '\r\n', 'text/csv');
 };
@@ -814,6 +882,255 @@ $('sendPolicy').onclick = () => {
 };
 buildPolicyGrid();
 
+// ---- UWB field test: the radio of the tags (0xEE through the manager) and of the anchor (ulr.v1.UwbRadioSet) ----
+// The runs of the street test of 2026-12, all in one outing (doc RcQ8tqMFrhfzpMomurmqPV). The profile ids and the
+// byte of TX_POWER each one gets with smart power are those of ulr_comm rtls/rtls_phy.h.
+const UWB_TOPIC = SITE + '/revolog/sensor/+/uplink/uwb';
+const MGR_REQUEST = SITE + '/messaging_manager/request';
+const MGR_STATUS = SITE + '/messaging_manager/status';
+const UWB_PROFILES = {
+  1: { name: '128 / 6.8 Mbps', short: '128/6M8', smartByte: 2 },
+  2: { name: '256 / 6.8 Mbps', short: '256/6M8', smartByte: 1 },
+  3: { name: '512 / 850 kbps', short: '512/850k', smartByte: 0 },
+  4: { name: '1024 / 850 kbps', short: '1024/850k', smartByte: 0 },
+};
+const UWB_RUNS = [
+  { n: 1, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC5, why: 'test5 of 30/11' },
+  { n: 2, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC0, why: 'the firmware today' },
+  { n: 3, profile: 4, tx: 0x08080808, smart: false, pg: 0xC5, why: '19 dB flat' },
+  { n: 4, profile: 4, tx: 0x08080808, smart: false, pg: 0xC0, why: '19 dB flat' },
+  { n: 5, profile: 1, tx: 0x25456585, smart: true, pg: 0xC0, why: 'in the norm' },
+  { n: 6, profile: 4, tx: 0x25456585, smart: true, pg: 0xC0, why: 'in the norm' },
+  { n: 7, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC5, why: 'run 1 again' },
+  { n: 8, profile: 3, tx: 0x08080808, smart: false, pg: 0xC0, why: 'optional' },
+  { n: 9, profile: 4, tx: 0x25456585, smart: false, pg: 0xC0, why: '12.5 dB flat' },
+];
+const UWB_TTL_S = 180, UWB_ATTEMPTS = 3, UWB_VALID_DEFAULT = 90;
+const hex = (v, n) => '0x' + (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
+// Gain of the frames, dB: with smart power the byte of their length, without it TXPOWSD (byte 2). null: output off.
+function uwbGainDb(r) {
+  const p = UWB_PROFILES[r.profile];
+  if (!p) return null;
+  const b = (r.tx >>> (8 * (r.smart ? p.smartByte : 2))) & 0xff, coarse = b >> 5;
+  return coarse === 7 ? null : (150 - 25 * coarse + 5 * (b & 0x1f)) / 10;
+}
+function radioLabel(r) {
+  if (!UWB_PROFILES[r.profile]) return 'firmware radio';
+  const g = uwbGainDb(r);
+  return `${UWB_PROFILES[r.profile].short} ${hex(r.tx, 8)} PG ${hex(r.pg, 2)} smart ${r.smart ? 'on' : 'off'} (${g === null ? 'off' : g.toFixed(1) + ' dB'})`;
+}
+function encodeUwbSet(id, r) {
+  const out = [], rb = [];
+  pbUint(out, 1, id);
+  pbUint(rb, 1, r.profile); pbUint(rb, 2, r.tx); pbUint(rb, 3, r.pg); pbUint(rb, 4, r.smart ? 1 : 0); pbUint(rb, 5, r.min);
+  pbSub(out, 2, rb, true);
+  return new Uint8Array(out);
+}
+function decodeUwbState(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let i = 0;
+  const varint = end => {
+    let x = 0, m = 1, c;
+    do {
+      if (i >= end) throw new Error('truncated varint');
+      c = b[i++]; x += (c & 0x7f) * m; m *= 128;
+    } while (c & 0x80);
+    return x;
+  };
+  const skip = (wt, end) => {
+    if (wt === 0) varint(end);
+    else if (wt === 1) i += 8;
+    else if (wt === 2) { const l = varint(end); i += l; }
+    else if (wt === 5) i += 4;
+    else throw new Error('wire type ' + wt);
+  };
+  const fields = (end, on) => {
+    while (i < end) {
+      const k = varint(end), f = Math.floor(k / 8), wt = k % 8;
+      if (!on(f, wt, end)) skip(wt, end);
+    }
+    if (i !== end) throw new Error('bad length');
+  };
+  const sub = () => { const l = varint(b.length); return i + l; };
+  const msg = { header: { seq: 0, t_ms: 0, boot: 0 }, id: 0, result: 0, reason: '', radio: null, remaining_s: 0 };
+  fields(b.length, (f, wt) => {
+    if (f === 1 && wt === 2) {
+      fields(sub(), (hf, hwt, e) => {
+        if (hwt !== 0) return false;
+        const v = varint(e);
+        if (hf === 1) msg.header.seq = v; else if (hf === 2) msg.header.t_ms = v; else if (hf === 3) msg.header.boot = v;
+        return true;
+      });
+      return true;
+    }
+    if (f === 2 && wt === 0) { msg.id = varint(b.length); return true; }
+    if (f === 3 && wt === 0) { msg.result = varint(b.length); return true; }
+    if (f === 4 && wt === 2) { const e = sub(); msg.reason = new TextDecoder().decode(b.subarray(i, e)); i = e; return true; }
+    if (f === 5 && wt === 2) { msg.radio = readRadio(varint, fields, sub()); return true; }
+    if (f === 6 && wt === 0) { msg.remaining_s = varint(b.length); return true; }
+    return false;
+  });
+  return msg;
+}
+
+// uwb.test: the one in progress, { id, run, label, radio, sensor, tags: { addr: { rid, state, reason } }, phase,
+// at }; phase 'tags' (waiting for the tags), 'sensor' (sent to the anchor), 'done', 'refused'. uwb.states: the last
+// UwbRadioState of each anchor, with { at }. uwb.log: the tests applied, for the CSV. uwb.done: run -> when it was
+// applied, kept in this browser so a reload in the street still shows what is left.
+const uwb = { test: null, states: {}, log: [], done: {}, run: 0 };
+try { uwb.done = JSON.parse(localStorage.getItem('distances.uwbDone') || '{}') || {}; } catch (e) { /* no storage */ }
+try { $('uwbTags').value = localStorage.getItem('distances.uwbTags') || ''; } catch (e) { /* no storage */ }
+$('uwbProfile').innerHTML = Object.entries(UWB_PROFILES).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
+$('uwbMin').value = String(UWB_VALID_DEFAULT);
+
+function uwbFill(run, quiet) {
+  uwb.run = run.n;
+  $('uwbProfile').value = String(run.profile);
+  $('uwbTx').value = hex(run.tx, 8);
+  $('uwbSmart').checked = run.smart;
+  $('uwbPg').value = hex(run.pg, 2);
+  if (!quiet) renderUwb();
+}
+// The radio typed, checked as the tag and the anchor check it (rtlsRadioCheck()): { r } or { err, el }.
+function uwbRead() {
+  const tx = $('uwbTx').value.trim(), pg = $('uwbPg').value.trim(), min = Number($('uwbMin').value);
+  if (!/^(0x)?[0-9a-f]{1,8}$/i.test(tx)) return { err: 'TX power: up to 8 hex digits', el: 'uwbTx' };
+  if (!/^(0x)?[0-9a-f]{1,2}$/i.test(pg) || parseInt(pg, 16) === 0) return { err: 'Pulse delay: 1 or 2 hex digits, not 0', el: 'uwbPg' };
+  if (!Number.isInteger(min) || min < 1 || min > 240) return { err: 'Valid: 1 to 240 min', el: 'uwbMin' };
+  return { r: { profile: Number($('uwbProfile').value), tx: parseInt(tx, 16) >>> 0, pg: parseInt(pg, 16), smart: $('uwbSmart').checked, min } };
+}
+function uwbTags() {
+  return [...new Set($('uwbTags').value.toUpperCase().split(/[^0-9A-F]+/).filter(a => /^[0-9A-F]{4}$/.test(a)))];
+}
+const UWB_RESULT = ['the firmware\'s radio', 'test %ID in force', 'test %ID refused', 'unreadable test'];
+function renderUwb() {
+  const s = state.sensor, st = uwb.states[s], t = uwb.test;
+  $('uwbFor').textContent = s ? 'anchor ' + s : '';
+  let text = '', cls = '';
+  if (!s) text = 'Pick an anchor above.';
+  else if (!st) text = `No UWB radio from ${s} yet: it answers on its uplink/uwb once connected (firmware with the UWB field test).`;
+  else {
+    const left = st.remaining_s ? Math.max(0, Math.round((st.remaining_s * 1000 - (Date.now() - st.at)) / 60000)) : 0;
+    text = `${s}: ${st.radio ? radioLabel(st.radio) : '?'} · ${UWB_RESULT[st.result]?.replace('%ID', st.id) ?? 'result ' + st.result}`
+      + (st.reason ? ': ' + st.reason : '') + (st.result === 1 ? ` · ${left} min left` : '') + ` · ${fmtT(st.at)}`;
+    cls = st.result === 2 || st.result === 3 ? 'bad' : (st.result === 1 ? 'ok' : '');
+  }
+  $('uwbSensorState').textContent = text;
+  $('uwbSensorState').className = 'note ' + cls;
+
+  $('uwbRuns').replaceChildren(...UWB_RUNS.map(run => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'run' + (uwb.run === run.n ? ' on' : '') + (uwb.done[run.n] ? ' done' : '');
+    const g = uwbGainDb(run);
+    b.innerHTML = `<b>Run ${run.n}</b><br>${UWB_PROFILES[run.profile].short} · ${g.toFixed(1)} dB · ${hex(run.pg, 2).slice(2)}<br><small>${run.why}${uwb.done[run.n] ? ' · ' + fmtT(uwb.done[run.n]) : ''}</small>`;
+    b.title = radioLabel(run);
+    b.onclick = () => uwbFill(run);
+    return b;
+  }));
+
+  const rd = uwbRead();
+  $('uwbGain').textContent = rd.r ? `The frames at ${uwbGainDb(rd.r) === null ? 'no output' : uwbGainDb(rd.r).toFixed(1) + ' dB'} of gain (0x25456585, the reference of the norm: ${uwbGainDb({ ...rd.r, tx: 0x25456585 }).toFixed(1)} dB on this preamble and smart power).` : rd.err;
+  $('uwbGain').className = 'note' + (rd.r ? '' : ' bad');
+  // Never locked by a test in progress: one that hangs is replaced by the next (the manager supersedes the 0xEE).
+  $('uwbApply').disabled = !s || !client.connected || !!demo[s] || !rd.r;
+  $('uwbApply').textContent = uwb.run ? `Apply run ${uwb.run}` : 'Apply';
+  $('uwbDefault').disabled = !s || !client.connected || !!demo[s];
+  $('uwbForce').hidden = !(t && t.phase === 'tags' && Object.values(t.tags).some(x => UWB_FINAL_BAD.includes(x.state)));
+
+  if (!t) { $('uwbProgress').innerHTML = ''; return; }
+  const lines = [`<span>${t.label}: ${t.what} · ${fmtT(t.at)}</span>`];
+  for (const [addr, x] of Object.entries(t.tags)) {
+    const c = x.state === 'delivered' ? 'ok' : (UWB_FINAL_BAD.includes(x.state) ? 'bad' : '');
+    lines.push(`<span class="${c}">tag ${addr}: ${x.state || 'waiting for the manager'}${x.reason ? ' (' + x.reason + ')' : ''}</span>`);
+  }
+  const ph = { tags: 'anchor: waits for the tags', sensor: `anchor ${t.sensor}: sent, waiting for its answer`,
+    done: `anchor ${t.sensor}: in force`, refused: `anchor ${t.sensor}: refused` }[t.phase];
+  lines.push(`<span class="${t.phase === 'done' ? 'ok' : (t.phase === 'refused' ? 'bad' : '')}">${ph}</span>`);
+  $('uwbProgress').innerHTML = lines.join('');
+}
+const UWB_FINAL_BAD = ['expired', 'superseded', 'cancelled', 'failed'];
+
+// Starts a test: the tags first. r null = back to the firmware's radio.
+function uwbStart(r, label) {
+  const s = state.sensor;
+  const tags = uwbTags();
+  try { localStorage.setItem('distances.uwbTags', tags.join(', ')); } catch (e) { /* no storage */ }
+  const id = Math.floor(Date.now() / 1000);
+  const radio = r || { profile: 0, tx: 0, pg: 0, smart: false, min: 0 };
+  const t = { id, run: r ? uwb.run : 0, label, radio, what: r ? radioLabel(r) + ` for ${r.min} min` : 'the firmware\'s radio',
+    sensor: s, tags: {}, phase: 'tags', at: Date.now() };
+  for (const addr of tags) {
+    const rid = `uwb-${id}-${addr}`;
+    t.tags[addr] = { rid, state: '', reason: '' };
+    const req = { request_id: rid, tag_addr: addr, message_opcode: '0xEE', message_ttl_s: UWB_TTL_S, message_attempts: UWB_ATTEMPTS,
+      uwb_radio: { profile: radio.profile, tx_power: radio.tx, pulse_delay: radio.pg, smart_power: radio.smart, valid_min: radio.min } };
+    client.publish(MGR_REQUEST, JSON.stringify(req), { qos: 1 });
+  }
+  uwb.test = t;
+  if (!tags.length) uwbToSensor();
+  render();
+}
+function uwbToSensor() {
+  const t = uwb.test;
+  if (!t || t.phase !== 'tags') return;
+  t.phase = 'sensor';
+  const topic = PREFIX + t.sensor + '/downlink/uwb';
+  // Not retained: a test must not come back on its own after it ran out.
+  client.publish(topic, encodeUwbSet(t.id, t.radio), { qos: 1 }, err => {
+    if (err) { t.phase = 'refused'; t.what += ' · not sent: ' + err.message; render(); }
+  });
+  render();
+}
+function uwbOnStatus(o) {
+  const t = uwb.test, rid = String(o.request_id || '');
+  if (!t || !rid.startsWith(`uwb-${t.id}-`)) return;
+  const x = Object.values(t.tags).find(v => v.rid === rid);
+  if (!x || x.state === 'delivered') return;   // a late event never moves a tag back
+  x.state = String(o.state || ''); x.reason = o.reason ? String(o.reason) : '';
+  if (Object.values(t.tags).every(v => v.state === 'delivered')) uwbToSensor();
+  render();
+}
+function uwbOnState(sensor, st) {
+  uwb.states[sensor] = Object.assign(st, { at: Date.now() });
+  const t = uwb.test;
+  if (t && t.sensor === sensor && t.phase === 'sensor' && st.id === t.id) {
+    t.phase = st.result === 1 || st.result === 0 ? 'done' : 'refused';
+    if (t.phase === 'done') {
+      uwb.log.push({ ts: Date.now(), sensor, label: t.label, what: t.radio.profile ? 'applied' : 'back to default', radio: st.radio ? radioLabel(st.radio) : '' });
+      if (t.run) {
+        uwb.done[t.run] = Date.now();
+        try { localStorage.setItem('distances.uwbDone', JSON.stringify(uwb.done)); } catch (e) { /* no storage */ }
+      }
+    }
+  }
+  render();
+}
+for (const id of ['uwbProfile', 'uwbTx', 'uwbSmart', 'uwbPg', 'uwbMin']) {
+  $(id).addEventListener('input', () => {
+    // Edited by hand: the run it came from no longer says what it is
+    const rd = uwbRead();
+    const same = x => rd.r && x && x.profile === rd.r.profile && x.tx === rd.r.tx && x.smart === rd.r.smart && x.pg === rd.r.pg;
+    const cur = UWB_RUNS.find(x => x.n === uwb.run);
+    uwb.run = same(cur) ? cur.n : (UWB_RUNS.find(same)?.n || 0);   // runs 1 and 7 are the same radio
+    renderUwb();
+  });
+}
+$('uwbSeen').onclick = () => {
+  const since = Date.now() - 120000;
+  const tags = [...new Set(state.rows.filter(r => r.sensor === state.sensor && r.ts >= since && r.cm !== null).map(r => r.tag))].sort();
+  $('uwbTags').value = tags.join(', ');
+  renderUwb();
+};
+$('uwbApply').onclick = () => {
+  const rd = uwbRead();
+  if (rd.err) { $(rd.el).focus(); return; }
+  uwbStart(rd.r, uwb.run ? 'run ' + uwb.run : 'custom');
+};
+$('uwbDefault').onclick = () => uwbStart(null, 'default');
+$('uwbForce').onclick = uwbToSensor;
+uwbFill(UWB_RUNS[1], true);   // the firmware's radio of today; renders with the page
+
 // ---- demo sensors: distances.html?demo=2 ----
 // Simulated anchors, only in this browser, to see the page with more than one sensor: nothing goes to or comes
 // from the broker. Each one measures its own tags (UWB at ~4 Hz, a few cm of noise; 2G4 at ~10 Hz, tens of cm,
@@ -904,12 +1221,17 @@ client.on('connect', () => {
   setConn('Connected to broker', 'ok');
   client.subscribe(TOPIC, { qos: 0 });
   client.subscribe(CONFIG_TOPIC, { qos: 1 });   // retained: the policy in force of every sensor, at once
+  client.subscribe([UWB_TOPIC, MGR_STATUS], { qos: 1 });   // the anchors' UWB radio (retained), the commands to the tags
   render();
 });
 client.on('reconnect', () => setConn('Reconnecting to broker...', 'err'));
 client.on('offline', () => { setConn('No connection to broker', 'err'); render(); });
 client.on('error', err => setConn('Error: ' + err.message, 'err'));
 client.on('message', (topic, payload) => {
+  if (topic === MGR_STATUS) {
+    try { uwbOnStatus(JSON.parse(new TextDecoder().decode(payload))); } catch (e) { console.warn('manager status not read:', e.message); }
+    return;
+  }
   if (!topic.startsWith(PREFIX)) return;
   const sensor = topic.slice(PREFIX.length).split('/')[0].toUpperCase();
   // The answers of the policy, even while paused: the pause is for the distances
@@ -919,6 +1241,12 @@ client.on('message', (topic, payload) => {
     catch (e) { console.warn('config of', sensor, 'not decoded:', e.message); return; }
     if (state.policySent[sensor] === state.configs[sensor].id) delete state.policySent[sensor];
     render();
+    return;
+  }
+  if (topic.endsWith('/uplink/uwb')) {
+    if (!payload.length) return;
+    try { uwbOnState(sensor, decodeUwbState(payload)); }
+    catch (e) { console.warn('UWB radio of', sensor, 'not decoded:', e.message); }
     return;
   }
   if (state.paused) return;
