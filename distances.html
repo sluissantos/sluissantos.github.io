@@ -654,8 +654,9 @@ function download(name, text, type) {
 $('exportCsv').onclick = () => {
   const rn = refName();
   const ref = makeRef(seriesOf(state.sensor, 0), rn, state.marks);
-  // REF rows: a mark of the real distance (real_m). RUN rows: a UWB test applied from this page (series: the run,
-  // uwb_radio: what it asked). uwb_radio on a value: the anchor's radio when it measured, empty = its own.
+  // REF rows: a mark of the real distance (real_m). RUN rows: an answer of the anchor's UWB radio seen live (series:
+  // the run when this page applied it, source: applied, firmware radio and why, refused; uwb_radio: the radio in
+  // force). uwb_radio on a value: the anchor's radio when it measured, empty = its own.
   const lines = ['time,t_ms,sensor,boot,seq,group,tag,series,source,dist_cm,raw_cm,n,n_dm,age_ms,lost,real_m,ref_m,err_m,rx_dbm,fp_dbm,uwb_radio'];
   const events = [
     ...state.rows.filter(r => r.sensor === state.sensor).map(r => ({ ts: r.ts, r })),
@@ -975,7 +976,7 @@ function decodeUwbState(bytes) {
 
 // uwb.test: the one in progress, { id, run, label, radio, sensor, tags: { addr: { rid, state, reason } }, phase,
 // at }; phase 'tags' (waiting for the tags), 'sensor' (sent to the anchor), 'done', 'refused'. uwb.states: the last
-// UwbRadioState of each anchor, with { at }. uwb.log: the tests applied, for the CSV. uwb.done: run -> when it was
+// UwbRadioState of each anchor, with { at }. uwb.log: the anchors' live answers, for the CSV. uwb.done: run -> when it was
 // applied, kept in this browser so a reload in the street still shows what is left.
 const uwb = { test: null, states: {}, log: [], done: {}, run: 0 };
 try { uwb.done = JSON.parse(localStorage.getItem('distances.uwbDone') || '{}') || {}; } catch (e) { /* no storage */ }
@@ -1091,13 +1092,22 @@ function uwbOnStatus(o) {
   if (Object.values(t.tags).every(v => v.state === 'delivered')) uwbToSensor();
   render();
 }
-function uwbOnState(sensor, st) {
+// Every live answer of an anchor goes to the CSV as a RUN row, also those of a test applied from another page (the
+// phone applies, the office PC records) and the anchor's own: the validity ran out, a reboot. A retained one is a
+// state from before the page opened.
+const UWB_WHAT = ['firmware radio', 'applied', 'refused', 'unreadable'];
+function uwbOnState(sensor, st, retained) {
   uwb.states[sensor] = Object.assign(st, { at: Date.now() });
   const t = uwb.test;
-  if (t && t.sensor === sensor && t.phase === 'sensor' && st.id === t.id) {
+  const mine = t && t.sensor === sensor && t.phase === 'sensor' && st.id === t.id;
+  if (!retained) {
+    uwb.log.push({ ts: Date.now(), sensor, label: mine ? t.label : (st.id ? 'test ' + st.id : 'anchor'),
+      what: (UWB_WHAT[st.result] || 'result ' + st.result) + (st.reason ? ': ' + st.reason.replace(/[,\r\n]/g, ';') : ''),
+      radio: st.radio ? radioLabel(st.radio) : '' });
+  }
+  if (mine) {
     t.phase = st.result === 1 || st.result === 0 ? 'done' : 'refused';
     if (t.phase === 'done') {
-      uwb.log.push({ ts: Date.now(), sensor, label: t.label, what: t.radio.profile ? 'applied' : 'back to default', radio: st.radio ? radioLabel(st.radio) : '' });
       if (t.run) {
         uwb.done[t.run] = Date.now();
         try { localStorage.setItem('distances.uwbDone', JSON.stringify(uwb.done)); } catch (e) { /* no storage */ }
@@ -1227,7 +1237,7 @@ client.on('connect', () => {
 client.on('reconnect', () => setConn('Reconnecting to broker...', 'err'));
 client.on('offline', () => { setConn('No connection to broker', 'err'); render(); });
 client.on('error', err => setConn('Error: ' + err.message, 'err'));
-client.on('message', (topic, payload) => {
+client.on('message', (topic, payload, packet) => {
   if (topic === MGR_STATUS) {
     try { uwbOnStatus(JSON.parse(new TextDecoder().decode(payload))); } catch (e) { console.warn('manager status not read:', e.message); }
     return;
@@ -1245,7 +1255,7 @@ client.on('message', (topic, payload) => {
   }
   if (topic.endsWith('/uplink/uwb')) {
     if (!payload.length) return;
-    try { uwbOnState(sensor, decodeUwbState(payload)); }
+    try { uwbOnState(sensor, decodeUwbState(payload), !!packet?.retain); }
     catch (e) { console.warn('UWB radio of', sensor, 'not decoded:', e.message); }
     return;
   }
