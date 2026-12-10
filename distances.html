@@ -166,7 +166,7 @@
         <label for="uwbMin">Valid (min)</label>
         <input id="uwbMin" type="number" min="1" max="240" step="1" inputmode="numeric">
         <label for="uwbTags">Tags</label>
-        <input id="uwbTags" placeholder="CAE2, C096" autocomplete="off" spellcheck="false">
+        <input id="uwbTags" placeholder="C732, CAE2, C4E3" autocomplete="off" spellcheck="false">
       </div>
       <p class="note" id="uwbGain"></p>
       <div class="row">
@@ -986,7 +986,11 @@ function decodeUwbState(bytes) {
 // applied, kept in this browser so a reload in the street still shows what is left.
 const uwb = { test: null, states: {}, log: [], done: {}, run: 0 };
 try { uwb.done = JSON.parse(localStorage.getItem('distances.uwbDone') || '{}') || {}; } catch (e) { /* no storage */ }
-try { $('uwbTags').value = localStorage.getItem('distances.uwbTags') || ''; } catch (e) { /* no storage */ }
+// The street test's tags (tagv C732, tagm CAE2 and C4E3), preset: a new storage key, so a list saved by the bench before
+// does not hide them; edited here, the list is kept as typed.
+const UWB_TAGS_KEY = 'distances.uwbTags.street', UWB_TAGS_PRESET = 'C732, CAE2, C4E3';
+$('uwbTags').value = UWB_TAGS_PRESET;
+try { const v = localStorage.getItem(UWB_TAGS_KEY); if (v !== null) $('uwbTags').value = v; } catch (e) { /* no storage */ }
 $('uwbProfile').innerHTML = Object.entries(UWB_PROFILES).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('uwbMin').value = String(UWB_VALID_DEFAULT);
 
@@ -1062,7 +1066,7 @@ const UWB_FINAL_BAD = ['expired', 'superseded', 'cancelled', 'failed'];
 function uwbStart(r, label) {
   const s = state.sensor;
   const tags = uwbTags();
-  try { localStorage.setItem('distances.uwbTags', tags.join(', ')); } catch (e) { /* no storage */ }
+  try { localStorage.setItem(UWB_TAGS_KEY, tags.join(', ')); } catch (e) { /* no storage */ }
   const id = Math.floor(Date.now() / 1000);
   const radio = r || { profile: 0, tx: 0, pg: 0, smart: false, min: 0 };
   const t = { id, run: r ? uwb.run : 0, label, radio, what: r ? radioLabel(r) + ` for ${r.min} min` : 'the firmware\'s radio',
