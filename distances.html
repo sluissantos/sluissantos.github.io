@@ -897,15 +897,11 @@ const UWB_PROFILES = {
   3: { name: '512 / 850 kbps', short: '512/850k', smartByte: 0 },
   4: { name: '1024 / 850 kbps', short: '1024/850k', smartByte: 0 },
 };
+// Runs 2, 3, 5, 6, 7 and 8 left after the first street half (10/12): pulse delay C5 or C0 made no clear difference,
+// 5 and 6 were already at the edge at 25 m, 7 only repeated run 1. Numbers kept so the CSVs of the first half still match.
 const UWB_RUNS = [
   { n: 1, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC5, why: 'test5 of 30/11' },
-  { n: 2, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC0, why: 'the firmware today' },
-  { n: 3, profile: 4, tx: 0x08080808, smart: false, pg: 0xC5, why: '19 dB flat' },
   { n: 4, profile: 4, tx: 0x08080808, smart: false, pg: 0xC0, why: '19 dB flat' },
-  { n: 5, profile: 1, tx: 0x25456585, smart: true, pg: 0xC0, why: 'in the norm' },
-  { n: 6, profile: 4, tx: 0x25456585, smart: true, pg: 0xC0, why: 'in the norm' },
-  { n: 7, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC5, why: 'run 1 again' },
-  { n: 8, profile: 3, tx: 0x08080808, smart: false, pg: 0xC0, why: 'optional' },
   { n: 9, profile: 4, tx: 0x25456585, smart: false, pg: 0xC0, why: '12.5 dB flat' },
   { n: 10, profile: 1, tx: 0x1F1F1F1F, smart: false, pg: 0xC5, why: 'max gain, 30.5 dB' },
   { n: 11, profile: 4, tx: 0x1F1F1F1F, smart: false, pg: 0xC5, why: 'max gain, 30.5 dB' },
@@ -1132,7 +1128,7 @@ for (const id of ['uwbProfile', 'uwbTx', 'uwbSmart', 'uwbPg', 'uwbMin']) {
     const rd = uwbRead();
     const same = x => rd.r && x && x.profile === rd.r.profile && x.tx === rd.r.tx && x.smart === rd.r.smart && x.pg === rd.r.pg;
     const cur = UWB_RUNS.find(x => x.n === uwb.run);
-    uwb.run = same(cur) ? cur.n : (UWB_RUNS.find(same)?.n || 0);   // runs 1 and 7 are the same radio
+    uwb.run = same(cur) ? cur.n : (UWB_RUNS.find(same)?.n || 0);
     renderUwb();
   });
 }
@@ -1149,7 +1145,8 @@ $('uwbApply').onclick = () => {
 };
 $('uwbDefault').onclick = () => uwbStart(null, 'default');
 $('uwbForce').onclick = uwbToSensor;
-uwbFill(UWB_RUNS[1], true);   // the firmware's radio of today; renders with the page
+// The firmware's radio of today (run 2 before it left the list); renders with the page
+uwbFill({ n: 0, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC0 }, true);
 
 // ---- demo sensors: distances.html?demo=2 ----
 // Simulated anchors, only in this browser, to see the page with more than one sensor: nothing goes to or comes
