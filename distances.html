@@ -141,9 +141,10 @@
       </div>
       <p class="note" id="refState"></p>
       <h2 class="sub2" id="h-real">Real distance</h2>
-      <p class="note">Mark where the tag is now. With no reference tag, the error is against these marks.</p>
+      <p class="note">Mark where the tag is now. With no reference tag, the error is against these marks. The stop's condition goes with the mark into the CSV and goes back to line of sight after each mark.</p>
       <div class="row">
         <input class="num" id="realM" type="number" min="0" step="0.1" inputmode="decimal" placeholder="m" aria-label="Real distance in m">
+        <select class="num" id="markCond" aria-label="How the tag is held at this stop"><option value="">Line of sight</option><option value="back turned">Back turned</option><option value="tag raised">Tag raised</option></select>
         <button class="ghost" id="mark" type="button">Mark</button>
         <button class="ghost" id="unmark" type="button" title="Remove the last mark">Undo</button>
       </div>
@@ -236,7 +237,7 @@ const state = {
   sensor: (qs.get('sensor') || '').toUpperCase(),
   sensors: {},  // addr -> { addr, msgs, gaps, last, boot, seq }
   rows: [],     // { ts, sensor, boot, seq, group, tag, series, cm, raw, n, ndm, age, lost }
-  marks: [],    // { ts, m }
+  marks: [],    // { ts, m, cond }: cond, the stop's condition, empty = line of sight
   ref: { tag: '', group: 'UWB' },  // the reference tag, kept in this browser
 };
 try { Object.assign(state.ref, JSON.parse(localStorage.getItem('distances.ref') || '{}')); } catch (e) { /* no storage */ }
@@ -615,7 +616,7 @@ function render() {
   $('collecting').textContent = state.paused ? 'paused' : (state.sensor ? 'collecting ' + state.sensor : '');
   $('pause').textContent = state.paused ? 'Resume' : 'Pause';
   $('pause').classList.toggle('on', state.paused);
-  $('marks').innerHTML = state.marks.map(m => `<span>${fmtT(m.ts)}  ${m.m.toFixed(2)} m</span>`).join('');
+  $('marks').innerHTML = state.marks.map(m => `<span>${fmtT(m.ts)}  ${m.m.toFixed(2)} m${m.cond ? '  ' + m.cond : ''}</span>`).join('');
   renderPolicy();
   renderUwb();
 
@@ -654,7 +655,7 @@ function download(name, text, type) {
 $('exportCsv').onclick = () => {
   const rn = refName();
   const ref = makeRef(seriesOf(state.sensor, 0), rn, state.marks);
-  // REF rows: a mark of the real distance (real_m). RUN rows: an answer of the anchor's UWB radio seen live (series:
+  // REF rows: a mark of the real distance (real_m), source: the stop's condition (empty = line of sight). RUN rows: an answer of the anchor's UWB radio seen live (series:
   // the run when this page applied it, source: applied, firmware radio and why, refused; uwb_radio: the radio in
   // force). uwb_radio on a value: the anchor's radio when it measured, empty = its own.
   const lines = ['time,t_ms,sensor,boot,seq,group,tag,series,source,dist_cm,raw_cm,n,n_dm,age_ms,lost,real_m,ref_m,err_m,rx_dbm,fp_dbm,uwb_radio'];
@@ -666,7 +667,7 @@ $('exportCsv').onclick = () => {
   const lv = v => (v === null || v === undefined) ? '' : v.toFixed(1);
   for (const e of events) {
     const t = new Date(e.ts).toISOString();
-    if (e.m) { lines.push([t, e.ts, state.sensor, '', '', 'REF', '', '', '', '', '', '', '', '', '', e.m.m, '', '', '', '', ''].join(',')); continue; }
+    if (e.m) { lines.push([t, e.ts, state.sensor, '', '', 'REF', '', '', e.m.cond || '', '', '', '', '', '', '', e.m.m, '', '', '', '', ''].join(',')); continue; }
     if (e.run) { lines.push([t, e.ts, state.sensor, '', '', 'RUN', '', e.run.label, e.run.what, '', '', '', '', '', '', '', '', '', '', '', e.run.radio].join(',')); continue; }
     const r = e.r;
     const rv = (r.cm !== null && r.series !== rn) ? ref(r.ts) : undefined;
@@ -709,7 +710,8 @@ $('clear').onclick = () => { state.rows = []; state.marks = []; for (const s of 
 $('mark').onclick = () => {
   const m = Number($('realM').value);
   if (!($('realM').value !== '' && Number.isFinite(m) && m >= 0)) { $('realM').focus(); return; }
-  state.marks.push({ ts: Date.now(), m });
+  state.marks.push({ ts: Date.now(), m, cond: $('markCond').value });
+  $('markCond').value = '';
   render();
 };
 $('realM').addEventListener('keydown', e => { if (e.key === 'Enter') $('mark').click(); });
@@ -907,6 +909,8 @@ const UWB_RUNS = [
   { n: 9, profile: 4, tx: 0x25456585, smart: false, pg: 0xC0, why: '12.5 dB flat' },
   { n: 10, profile: 1, tx: 0x1F1F1F1F, smart: false, pg: 0xC5, why: 'max gain, 30.5 dB' },
   { n: 11, profile: 4, tx: 0x1F1F1F1F, smart: false, pg: 0xC5, why: 'max gain, 30.5 dB' },
+  { n: 12, profile: 1, tx: 0x1F1F1F1F, smart: false, pg: 0xC0, why: 'max gain, 30.5 dB' },
+  { n: 13, profile: 4, tx: 0x1F1F1F1F, smart: false, pg: 0xC0, why: 'max gain, 30.5 dB' },
 ];
 const UWB_TTL_S = 180, UWB_ATTEMPTS = 3, UWB_VALID_DEFAULT = 90;
 const hex = (v, n) => '0x' + (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
