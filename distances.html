@@ -905,6 +905,8 @@ const UWB_RUNS = [
   { n: 7, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC5, why: 'run 1 again' },
   { n: 8, profile: 3, tx: 0x08080808, smart: false, pg: 0xC0, why: 'optional' },
   { n: 9, profile: 4, tx: 0x25456585, smart: false, pg: 0xC0, why: '12.5 dB flat' },
+  { n: 10, profile: 1, tx: 0x1F1F1F1F, smart: false, pg: 0xC5, why: 'max gain, 30.5 dB' },
+  { n: 11, profile: 4, tx: 0x1F1F1F1F, smart: false, pg: 0xC5, why: 'max gain, 30.5 dB' },
 ];
 const UWB_TTL_S = 180, UWB_ATTEMPTS = 3, UWB_VALID_DEFAULT = 90;
 const hex = (v, n) => '0x' + (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
