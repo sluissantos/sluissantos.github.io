@@ -897,7 +897,7 @@ const UWB_PROFILES = {
   3: { name: '512 / 850 kbps', short: '512/850k', smartByte: 0 },
   4: { name: '1024 / 850 kbps', short: '1024/850k', smartByte: 0 },
 };
-// Runs 2, 3, 5, 6, 7 and 8 left after the first street half (10/12): pulse delay C5 or C0 made no clear difference,
+// Runs 2, 3, 5, 6 and 7 left after the first street half (10/12): pulse delay C5 or C0 made no clear difference,
 // 5 and 6 were already at the edge at 25 m, 7 only repeated run 1. Numbers kept so the CSVs of the first half still match.
 const UWB_RUNS = [
   { n: 1, profile: 1, tx: 0x0E080222, smart: true, pg: 0xC5, why: 'test5 of 30/11' },
@@ -907,6 +907,9 @@ const UWB_RUNS = [
   { n: 11, profile: 4, tx: 0x1F1F1F1F, smart: false, pg: 0xC5, why: 'max gain, 30.5 dB' },
   { n: 12, profile: 1, tx: 0x1F1F1F1F, smart: false, pg: 0xC0, why: 'max gain, 30.5 dB' },
   { n: 13, profile: 4, tx: 0x1F1F1F1F, smart: false, pg: 0xC0, why: 'max gain, 30.5 dB' },
+  // 512/850k back for the 42 and 70 m stops and back turned: does it hold like 1024 with a slot ~30% shorter? Same gains as 4 and 13
+  { n: 8, profile: 3, tx: 0x08080808, smart: false, pg: 0xC0, why: '19 dB flat' },
+  { n: 14, profile: 3, tx: 0x1F1F1F1F, smart: false, pg: 0xC0, why: 'max gain, 30.5 dB' },
 ];
 const UWB_TTL_S = 180, UWB_ATTEMPTS = 3, UWB_VALID_DEFAULT = 90;
 const hex = (v, n) => '0x' + (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
