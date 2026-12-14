@@ -898,10 +898,10 @@ const UWB_PROFILES = {
   4: { name: '1024 / 850 kbps', short: '1024/850k', smartByte: 0 },
 };
 // After the street test (10/12 and 14/12) the network goes to 1024/850k: 128 died at 70 m, 512 gave nothing back turned
-// at 25 m. Only the two 1024 radios worth repeating stay; the numbers are those of the street CSVs.
+// at 25 m. Since 14/12 every test uses run 4 (19 dB); the max gain of run 13 (30.5 dB) is not used any more. The
+// numbers are those of the street CSVs.
 const UWB_RUNS = [
   { n: 4, profile: 4, tx: 0x08080808, smart: false, pg: 0xC0, why: '19 dB flat' },
-  { n: 13, profile: 4, tx: 0x1F1F1F1F, smart: false, pg: 0xC0, why: 'max gain, 30.5 dB' },
 ];
 const UWB_TTL_S = 180, UWB_ATTEMPTS = 3, UWB_VALID_DEFAULT = 90;
 const hex = (v, n) => '0x' + (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
